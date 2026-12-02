@@ -1101,15 +1101,16 @@ function resetLineHighlights() {
 }
 
 async function renderLeagueDashboard() {
-  const tableBox = document.getElementById('league-standings-table')
-  if (!tableBox) return
- 
-  const hash = window.location.hash || '';
-  // Split the hash correctly: #league/england/nl -> parts = ['england', 'nl']
-  const parts = hash.replace('#league/', '').split('/');
-  const countryId = parts.length > 1 ? parts[0] : '';
-  const leagueId = parts.length > 1 ? parts[1] : parts[0];
+  const tableBox = document.getElementById('league-standings-table');
+  if (!tableBox) return;
 
+  // Parse country-aware hash (e.g. #league/england/nl-n or fallback #league/nl)
+  const hash = window.location.hash || '';
+  const parts = hash.replace(/^#/, '').split('/');
+  const countryId = parts.length >= 3 ? parts[1] : 'england';
+  const leagueId = parts.length >= 3 ? parts[2] : (parts[1] || '');
+
+  // 1. Fetch and render dynamic social links from Supabase
   const sidebarEl = document.getElementById('league-social-sidebar');
   if (sidebarEl) {
     const { data: compData, error: compError } = await supabase
@@ -1118,16 +1119,15 @@ async function renderLeagueDashboard() {
       .eq('id', leagueId)
       .maybeSingle();
 
-    if (compData) {
-      const twitterUrl = compData.twitterpage; 
+    if (!compError && compData) {
+      const twitterUrl = compData.twitterpage;
       const facebookUrl = compData.facebookpage;
 
       sidebarEl.innerHTML = `
         <div style="background: var(--bg-slate); border: 1px solid var(--border-slate); border-radius: var(--radius-lg); padding: 1rem; margin-bottom: 1rem;">
           <h4 style="color: var(--text-primary); font-size: 0.9rem; margin-bottom: 0.75rem;">Official X (Twitter) Feed</h4>
           ${twitterUrl ? `
-            <a class="twitter-timeline" href="${twitterUrl}">Posts by NL_Enterprise</a> 
-            <script async src="https://platform.x.com/widgets.js" charset="utf-8"></script>
+            <a class="twitter-timeline" data-height="400" data-theme="dark" href="${twitterUrl}">Posts</a>
           ` : '<p style="color: var(--text-muted); font-size: 0.85rem;">No Twitter feed linked.</p>'}
         </div>
 
@@ -1140,10 +1140,22 @@ async function renderLeagueDashboard() {
       if (window.twttr && window.twttr.widgets) {
         window.twttr.widgets.load(sidebarEl);
       }
+      if (window.FB && window.FB.XFBML) {
+        window.FB.XFBML.parse(sidebarEl);
+      }
     }
   }
 
-  if (leagueId !== 'nl') {
+  // 2. Map leagueId to its Supabase standings view
+  const LEAGUE_TABLE_VIEWS = {
+    'nl': 'v_national_league_table',
+    'nl-n': 'v_national_league_north_table',
+    'nl-s': 'v_national_league_south_table'
+  };
+
+  const viewName = LEAGUE_TABLE_VIEWS[leagueId];
+
+  if (!viewName) {
     tableBox.innerHTML = `
       <div style="text-align: center; padding: 3rem; color: var(--text-muted);">
         <h3 style="margin-bottom: 0.5rem; color: var(--text-primary);">Coming Soon</h3>
@@ -1156,8 +1168,13 @@ async function renderLeagueDashboard() {
   tableBox.innerHTML = '<p style="color: #888; text-align: center; padding: 2rem;">Loading standings...</p>';
 
   const { data: leagueTable, error } = await supabase
-    .from('v_national_league_table')
+    .from(viewName)
     .select('*');
+
+  console.log('Hash:', hash, '| countryId:', countryId, '| leagueId:', leagueId);
+  console.log('Querying view:', viewName);
+  console.log('leagueTable:', leagueTable);
+  console.log('error:', error);
 
   if (error) {
     tableBox.innerHTML = `<p style="color: #ef4444;">Error loading table: ${error.message}</p>`;
@@ -1183,126 +1200,23 @@ async function renderLeagueDashboard() {
           <th>Pts</th>
         </tr>
       </thead>
-      <tbody>
-        ${leagueTable.map((team, index) => `
-          <tr style="border-bottom: 1px solid #222; cursor: pointer;" onclick="window.location.hash='#team/${countryId}/${team.team_id}'">
-            <td>${index + 1}</td>
-            <td style="border-left: 5px solid ${team.primary_color || '#666'}; padding-left: 8px;">
-              <strong>${team.team_name}</strong>
-            </td>
-            <td>${team.played}</td>
-            <td>${team.won}</td>
-            <td>${team.drawn}</td>
-            <td>${team.lost}</td>
-            <td>${team.gd > 0 ? '+' + team.gd : team.gd}</td>
-            <td><strong>${team.pts}</strong></td>
-          </tr>
-        `).join('')}
-      </tbody>
+        <tbody>
+          ${leagueTable.map((team, index) => `
+            <tr style="border-bottom: 1px solid #222; cursor: pointer;" onclick="window.location.hash='#team/${countryId}/${team.team_id}'">
+              <td>${index + 1}</td>
+              <td style="border-left: 5px solid ${team.primary_color || '#666'}; padding-left: 8px;">
+                <strong>${team.team_name}</strong>
+              </td>
+              <td>${team.played}</td>
+              <td>${team.won}</td>
+              <td>${team.drawn}</td>
+              <td>${team.lost}</td>
+              <td>${team.gd > 0 ? '+' + team.gd : team.gd}</td>
+              <td><strong>${team.pts}</strong></td>
+            </tr>
+          `).join('')}
+        </tbody>
     </table>
-  `;
-}
-
-async function renderTeamDashboard() {
-  const hash = window.location.hash || '';
-  const parts = hash.replace('#team/', '').split('/');
-  const countryId = parts.length > 1 ? parts[0] : '';
-  const teamId = parts.length > 1 ? parts[1] : parts[0];
-
-  const infoBox = document.getElementById('team-recent-info');
-  const titleEl = document.getElementById('team-name-header');
-  if (!infoBox || !titleEl) return;
-
-  infoBox.innerHTML = '<p style="color: #888; text-align: center; padding: 2rem;">Loading team data...</p>';
-
-  const { data: team, error: teamError } = await supabase
-    .from('teams')
-    .select('*')
-    .eq('id', teamId)
-    .maybeSingle();
-
-  const teamName = team ? team.name : teamId;
-  titleEl.textContent = teamName;
-
-  if (team && team.primary_color) {
-    const primary = team.primary_color;
-    const secondary = team.secondary_color || '#ffffff';
-    
-    document.documentElement.style.setProperty('--ribbon-1', primary);
-    document.documentElement.style.setProperty('--ribbon-2', secondary);
-    document.documentElement.style.setProperty('--ribbon-3', primary);
-
-    titleEl.style.color = primary;
-  } else {
-    titleEl.style.color = 'var(--text-primary)';
-  }
-
-  const searchValues = [teamId];
-  if (team && team.name) searchValues.push(team.name);
-
-  const filterClause = searchValues
-    .map(v => `home_team.eq."${v}",away_team.eq."${v}"`)
-    .join(',');
-
-  const { data: matches, error: matchError } = await supabase
-    .from('matches-england-step1')
-    .select('*')
-    .or(filterClause)
-    .order('matchday', { ascending: true });
-
-  if (matchError) {
-    infoBox.innerHTML = `<p style="color: #ef4444;">Error loading matches: ${matchError.message}</p>`;
-    return;
-  }
-
-  if (!matches || matches.length === 0) {
-    infoBox.innerHTML = `
-      <div style="text-align: center; padding: 2rem; color: var(--text-muted);">
-        <p>No match records found for this team yet.</p>
-      </div>
-    `;
-    return;
-  }
-
-  infoBox.innerHTML = `
-    <div style="margin-bottom: 1.25rem;">
-      <h3 style="margin-bottom: 0.25rem; color: var(--text-primary);">Fixture Log</h3>
-      <p style="color: var(--text-muted); font-size: 0.85rem;">Matches recorded for ${teamName}:</p>
-    </div>
-    <div style="display: flex; flex-direction: column; gap: 0.75rem;">
-      ${matches.map(m => {
-        const isHome = m.home_team === teamId || m.home_team === teamName;
-        const opponent = isHome ? m.away_team : m.home_team;
-        const hasPlayed = m.fthg !== null && m.ftag !== null;
-        
-        let scoreDisplay = 'vs';
-        let resultColor = 'var(--text-muted)';
-
-        if (hasPlayed) {
-          const teamScore = isHome ? m.fthg : m.ftag;
-          const oppScore = isHome ? m.ftag : m.fthg;
-          scoreDisplay = `${m.fthg} - ${m.ftag}`;
-          
-          if (teamScore > oppScore) resultColor = '#10b981'; 
-          else if (teamScore < oppScore) resultColor = '#ef4444'; 
-          else resultColor = '#f59e0b'; 
-        }
-
-        return `
-          <div style="background: var(--bg-slate); border: 1px solid var(--border-slate); padding: 0.85rem 1.25rem; border-radius: 8px; display: flex; justify-content: space-between; align-items: center;">
-            <div>
-              <span style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: bold;">Matchday ${m.matchday}</span>
-              <div style="font-weight: 600; margin-top: 2px;">
-                ${isHome ? `<strong>${teamName}</strong> vs ${opponent}` : `${opponent} vs <strong>${teamName}</strong>`}
-              </div>
-            </div>
-            <div style="font-weight: bold; font-size: 1.1rem; color: ${resultColor};">
-              ${scoreDisplay}
-            </div>
-          </div>
-        `;
-      }).join('')}
-    </div>
   `;
 }
 
@@ -1705,4 +1619,162 @@ function generateLeagueTable(matches, teams) {
       if (b.gd !== a.gd) return b.gd - a.gd;
       return b.gf - a.gf;
     });
+}
+
+function applyTeamColors(team, fallbackCountryId) {
+  const titleEl = document.getElementById('team-name-header');
+
+  if (team && team.primary_color) {
+    const primary = team.primary_color;
+    const secondary = team.secondary_color || '#ffffff';
+
+    document.documentElement.style.setProperty('--country-accent', primary);
+    document.documentElement.style.setProperty('--country-glow', 'rgba(148, 163, 184, 0.25)');
+    document.documentElement.style.setProperty('--ribbon-1', primary);
+    document.documentElement.style.setProperty('--ribbon-2', secondary);
+    document.documentElement.style.setProperty('--ribbon-3', primary);
+
+    if (titleEl) titleEl.style.color = primary;
+  } else {
+    setCountryTheme(fallbackCountryId);
+    if (titleEl) titleEl.style.color = 'var(--text-primary)';
+  }
+}
+
+async function renderTeamDashboard() {
+  const infoBox = document.getElementById('team-recent-info');
+  const titleEl = document.getElementById('team-name-header');
+  if (!infoBox || !titleEl) return;
+
+  const hash = window.location.hash || '';
+  const parts = hash.replace(/^#team\//, '').split('/');
+  const countryId = parts.length > 1 ? parts[0] : 'england';
+  const rawTeamParam = decodeURIComponent(parts.length > 1 ? parts[1] : parts[0] || '');
+
+  infoBox.innerHTML = '<p style="color: #888; text-align: center; padding: 2rem;">Loading team data...</p>';
+
+  // 1. Fetch team metadata by id first, then fallback to case-insensitive name
+  let { data: team, error: teamError } = await supabase
+    .from('teams')
+    .select('*')
+    .eq('id', rawTeamParam)
+    .maybeSingle();
+
+  if (!team && !teamError && rawTeamParam) {
+    const { data: byName } = await supabase
+      .from('teams')
+      .select('*')
+      .ilike('name', rawTeamParam)
+      .maybeSingle();
+    team = byName || null;
+  }
+
+  const teamName = team ? team.name : rawTeamParam;
+  titleEl.textContent = teamName;
+  applyTeamColors(team, countryId);
+
+  if (teamError || !team) {
+    infoBox.innerHTML = `
+      <div style="text-align: center; padding: 2rem; color: var(--text-muted);">
+        <p>No team metadata found for "${rawTeamParam}".</p>
+      </div>
+    `;
+    return;
+  }
+
+  // 2. Pick the right matches table based on the team's league_id
+  const LEAGUE_MATCH_TABLES = {
+    'nl': 'matches-england-step1to3',
+    'nl-n': 'matches-england-step2',
+    'nl-s': 'matches-england-step2'
+  };
+
+  const matchesTable = LEAGUE_MATCH_TABLES[team.league_id] || 'matches-england-step1to3';
+  const identifiers = [...new Set([String(team.id), team.name].filter(Boolean))];
+
+  const [homeRes, awayRes] = await Promise.all([
+    supabase.from(matchesTable).select('*').in('home_team', identifiers),
+    supabase.from(matchesTable).select('*').in('away_team', identifiers)
+  ]);
+
+  if (homeRes.error || awayRes.error) {
+    const errMsg = (homeRes.error || awayRes.error).message;
+    infoBox.innerHTML = `<p style="color: #ef4444;">Error loading matches: ${errMsg}</p>`;
+    return;
+  }
+
+  // Merge and deduplicate matches
+  const matchMap = new Map();
+  [...(homeRes.data || []), ...(awayRes.data || [])].forEach((m, idx) => {
+    const key = m.id ?? `${m.home_team}-${m.away_team}-${m.matchday ?? idx}`;
+    matchMap.set(key, m);
+  });
+
+  const matches = Array.from(matchMap.values()).sort((a, b) => {
+    if (a.matchday != null && b.matchday != null) return Number(a.matchday) - Number(b.matchday);
+    return String(a.match_date || '').localeCompare(String(b.match_date || ''));
+  });
+
+  const backHash = team.league_id ? `#league/${countryId}/${team.league_id}` : `#leagues/${countryId}`;
+
+  if (matches.length === 0) {
+    infoBox.innerHTML = `
+      <div style="display: flex; justify-content: flex-end; margin-bottom: 1rem;">
+        <a href="${backHash}" class="nav-btn" style="text-decoration: none;">&larr; Back to League</a>
+      </div>
+      <div style="text-align: center; padding: 2rem; color: var(--text-muted);">
+        <p>No match records found for this team yet.</p>
+      </div>
+    `;
+    return;
+  }
+
+  // 3. Render Fixture Log
+  infoBox.innerHTML = `
+    <div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1.25rem;">
+      <div>
+        <h3 style="margin-bottom: 0.25rem; color: var(--text-primary);">Fixture Log</h3>
+        <p style="color: var(--text-muted); font-size: 0.85rem;">Matches recorded for ${teamName}:</p>
+      </div>
+      <a href="${backHash}" class="nav-btn" style="text-decoration: none;">&larr; Back to League</a>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 0.75rem;">
+      ${matches.map(m => {
+        const isHome = identifiers.includes(String(m.home_team));
+        const opponent = isHome ? m.away_team : m.home_team;
+        const hasPlayed = m.fthg !== null && m.ftag !== null;
+
+        let scoreDisplay = 'vs';
+        let resultColor = 'var(--text-muted)';
+
+        if (hasPlayed) {
+          const teamScore = isHome ? m.fthg : m.ftag;
+          const oppScore = isHome ? m.ftag : m.fthg;
+          scoreDisplay = `${m.fthg} - ${m.ftag}`;
+
+          if (teamScore > oppScore) resultColor = '#10b981';
+          else if (teamScore < oppScore) resultColor = '#ef4444';
+          else resultColor = '#f59e0b';
+        }
+
+        const subLabel = m.matchday != null
+          ? `Matchday ${m.matchday}`
+          : (m.match_date || '');
+
+        return `
+          <div style="background: var(--bg-slate); border: 1px solid var(--border-slate); padding: 0.85rem 1.25rem; border-radius: 8px; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              ${subLabel ? `<span style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: bold;">${subLabel}</span>` : ''}
+              <div style="font-weight: 600; margin-top: 2px;">
+                ${isHome ? `<strong>${teamName}</strong> vs ${opponent}` : `${opponent} vs <strong>${teamName}</strong>`}
+              </div>
+            </div>
+            <div style="font-weight: bold; font-size: 1.1rem; color: ${resultColor};">
+              ${scoreDisplay}
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
 }
